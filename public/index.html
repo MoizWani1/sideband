@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#171914">
+  <meta name="description" content="Pair two devices and send a file directly between browsers. No account or file uploads.">
+  <title>Sideband — Direct file transfer</title>
+  <link rel="icon" type="image/svg+xml" href="/mark.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/globe.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="top">
+      <a href="/" class="brand"><img src="/mark.svg" width="38" height="38" alt=""><span>sideband<span class="brand-period">.</span></span></a>
+      <details class="guide">
+        <summary>How it works <span aria-hidden="true">↗</span></summary>
+        <div class="guide-body">
+          <strong>From one device to another</strong>
+          <ol>
+            <li>On your first device, copy the invite link or share the pairing code.</li>
+            <li>Open the link on the other device, or use Join and enter the code.</li>
+            <li>Pick a file. The other device accepts and downloads it.</li>
+          </ol>
+          <p>Keep both tabs open. Some networks block direct connections. Sideband won’t upload your file as a fallback.</p>
+        </div>
+      </details>
+    </header>
+
+    <main>
+      <section class="intro" aria-labelledby="headline">
+        <div class="intro-title">
+          <h1 id="headline">Send it<br><span>straight.</span></h1>
+        </div>
+        <p class="intro-copy">From your laptop to your phone, or to someone across town. Open Sideband on both devices and send a file directly between them.</p>
+      </section>
+
+      <section class="desk" aria-label="Transfer desk">
+        <div class="workspace">
+          <div class="console" id="console" data-state="idle">
+            <div class="console-top"><span>DEVICE MAP</span><span class="offset">A <span>↔</span> B</span></div>
+            <div class="map-layout">
+              <svg class="globe" viewBox="0 0 284 226" role="img" aria-label="Globe. No device location shared.">
+                <path class="map-ticks" d="M16 43V19h24m204 0h24v24M16 183v24h24m204 0h24v-24M16 113h16m220 0h16M142 7v11m0 190v11"/>
+                <circle class="map-ocean" cx="142" cy="113" r="92"/>
+                <path id="map-grid" class="map-grid"/>
+                <path id="map-coast" class="map-coast"/>
+                <path id="map-link" class="map-link"/>
+                <circle id="map-self" class="map-self" r="5" hidden/>
+                <circle id="map-peer" class="map-peer" r="6" hidden/>
+              </svg>
+              <div class="map-details">
+                <div id="nearby-area">
+                  <p class="map-label">NEARBY DEVICES</p>
+                  <p class="map-note" id="nearby-status" role="status">Checking local discovery…</p>
+                  <label id="nearby-option" class="nearby-option" hidden><input type="checkbox" id="discover"> Show me nearby</label>
+                  <ul id="nearby-list" class="nearby-list" aria-label="Nearby devices"></ul>
+                </div>
+                <div id="location-area" hidden>
+                  <p class="map-label">ON THE GLOBE</p>
+                  <p class="map-note" id="location-status" role="status">No location shared yet.</p>
+                  <p class="map-legend" id="map-legend" hidden><span id="legend-self" hidden>You</span><span id="legend-peer" hidden>Paired device</span></p>
+                  <button type="button" class="map-action" id="share-location">Share approximate location</button>
+                </div>
+              </div>
+            </div>
+            <div class="console-status" role="status"><span class="lamp" aria-hidden="true"></span><span id="link-status">Setting up pairing</span></div>
+          </div>
+
+          <div class="pair">
+            <div class="mode" aria-label="Pairing mode">
+              <button type="button" id="mode-share" aria-pressed="true">Start a link</button>
+              <button type="button" id="mode-join" aria-pressed="false">Join a link</button>
+            </div>
+            <div id="share-panel">
+              <p class="field-label">PAIRING CODE</p>
+              <div class="code" id="code">••••• · •••••</div>
+              <p class="pair-copy">Share this code or open the invite link on the other device.</p>
+              <div class="pair-actions">
+                <button class="button primary" id="copy" disabled>Copy invite link <span aria-hidden="true">↗</span></button>
+                <button class="button quiet" id="renew">New code</button>
+              </div>
+              <input class="invite" id="invite" readonly aria-label="Invite link" hidden>
+            </div>
+            <form id="join-panel" hidden>
+              <label class="field-label" for="join-code">PAIRING CODE</label>
+              <input class="code-input" id="join-code" type="text" maxlength="24" placeholder="XXXXX-XXXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+              <p class="pair-copy">Enter the code shown on the device that started the link.</p>
+              <button class="button primary" id="join">Connect devices <span aria-hidden="true">↗</span></button>
+            </form>
+            <div id="connected-panel" hidden>
+              <p class="field-label">LINK ESTABLISHED</p>
+              <p class="connected-title">Device paired</p>
+              <p class="pair-copy">Either device can send. Keep both tabs open until the transfer finishes.</p>
+              <button class="button quiet disconnect" id="disconnect">Disconnect</button>
+            </div>
+            <p id="pair-error" class="error" role="alert" hidden></p>
+          </div>
+        </div>
+
+        <div class="transfer">
+          <div class="transfer-heading">
+            <p class="eyebrow">FILE TRANSFER</p>
+          </div>
+          <div class="drop" id="drop" aria-disabled="true">
+            <svg class="file-icon" viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M5 5h19l10 10v20H5zM24 5v10h10M12 23h13m-5-5 5 5-5 5"/></svg>
+            <div>
+              <p class="drop-title" id="drop-title">Pair a device to send a file</p>
+              <p class="drop-copy" id="drop-copy">Once connected, drop a file here or browse your device.</p>
+            </div>
+            <button class="button browse" id="browse" disabled>Browse files <span aria-hidden="true">+</span></button>
+            <input type="file" id="file" hidden>
+          </div>
+          <div class="activity" id="activity" hidden>
+            <div class="activity-info">
+              <p class="activity-title" id="activity-name"></p>
+              <p class="drop-copy" id="activity-state" role="status"></p>
+            </div>
+            <progress id="progress" max="1" value="0" aria-label="Transfer progress" hidden></progress>
+            <div class="activity-actions" id="activity-actions"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <span class="foot-note">SIDEBAND / DIRECT FILE TRANSFER</span>
+    </footer>
+  </div>
+</body>
+</html>
