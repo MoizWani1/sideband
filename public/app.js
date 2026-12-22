@@ -11,12 +11,16 @@ const BUFFER_HIGH = 2 * 1024 * 1024;
 const BUFFER_LOW = 1024 * 1024;
 const CHANNEL = "sideband-file-v1";
 const CODE = /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{10}$/;
+const JOB_ID = /^[0-9a-f]{24}$/;
+const BATCH_COUNT = 50;
 let mode = "share";
 let session = null;
 let generation = 0;
 let transfer = null;
-let downloadURL = null;
-let clearLocalDownload = null;
+const downloads = new Set();
+let bufferedDownloads = 0;
+const sendQueue = [];
+let incomingBatch = null;
 let pollTimer;
 let connectTimer;
 let transferTimer;
@@ -61,11 +65,15 @@ function render() {
   el("renew").disabled = !!session?.pc;
   el("join").disabled = !!session;
   el("code").textContent = session?.code ? formatCode(session.code) : "••••• · •••••";
-  const available = open && !transfer && !downloadURL;
+  const available = !!open;
   el("drop").setAttribute("aria-disabled", !available);
   el("browse").disabled = !available;
-  el("drop-title").textContent = open ? "Drop a file here" : "Pair a device to send a file";
-  el("drop-copy").textContent = open ? "Or browse your device to choose one." : "Once connected, drop a file here or browse your device.";
+  el("browse-photos").disabled = !available;
+  el("drop-title").textContent = open ? "Drop files or photos here" : "Pair a device to send files";
+  el("drop-copy").textContent = open ? "Or browse to select multiple items." : "Once connected, select or drop files and photos here.";
+  const queued = sendQueue.length;
+  el("queue-note").hidden = !queued;
+  if (queued) el("queue-note").textContent = `${queued} ${queued === 1 ? "file" : "files"} waiting to send`;
   el("nearby-area").hidden = open;
   el("location-area").hidden = !open;
   el("nearby-option").hidden = !nearbyAvailable || mode !== "share" || session?.side !== "host" || !!session.pc;
@@ -170,6 +178,8 @@ function stopSession() {
   clearTimeout(transferTimer);
   const old = session;
   session = null;
+  sendQueue.length = 0;
+  incomingBatch = null;
   if (old) {
     old.channel?.close();
     old.pc?.close();
@@ -371,31 +381,66 @@ function finish() {
   clearTimeout(transferTimer);
   transfer = null;
   render();
+  if (sendQueue.length && !incomingBatch) queueMicrotask(pumpQueue);
 }
 
-function chooseFile(file) {
-  const context = session;
-  if (!file || context?.channel?.readyState !== "open" || transfer || downloadURL) return;
-  if (!Number.isSafeInteger(file.size)) {
-    activity(file.name, "This browser cannot represent the file size exactly.");
+function newId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, "0")).join("");
+}
+
+function chooseFiles(files) {
+  if (session?.channel?.readyState !== "open" || !files.length) return;
+  const selected = Array.from(files).filter(file => Number.isSafeInteger(file.size));
+  if (!selected.length && !transfer) {
+    activity("No files queued", "This browser could not read the selected file sizes.");
     return;
   }
-  const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, "0")).join("");
-  const job = { id, name: file.name.slice(0, 250), file, size: file.size, phase: "offered" };
+  for (let offset = 0; offset < selected.length; offset += BATCH_COUNT) {
+    const group = selected.slice(offset, offset + BATCH_COUNT);
+    const total = group.reduce((sum, file) => sum + file.size, 0);
+    const batch = group.length > 1 && Number.isSafeInteger(total)
+      ? { id: newId(), length: group.length, total } : null;
+    group.forEach((file, index) => sendQueue.push({
+      id: newId(), name: (file.name || "download").slice(0, 250), file, size: file.size,
+      batch, index, phase: "offered",
+    }));
+  }
+  render();
+  pumpQueue();
+}
+
+function pumpQueue() {
+  const context = session;
+  if (context?.channel?.readyState !== "open" || transfer || incomingBatch || !sendQueue.length) return;
+  const job = sendQueue.shift();
   try {
-    send(context.channel, "file", id, { name: job.name, size: job.size, stream: true });
+    send(context.channel, "file", job.id, {
+      name: job.name, size: job.size, stream: true,
+      ...(job.batch ? { batch: job.batch, index: job.index } : {}),
+    });
     transfer = job;
     watchTransfer(context);
-    activity(job.name, `${bytes(job.size)} · Waiting for the other device to accept`);
+    activity(job.name, job.batch
+      ? `File ${job.index + 1} of ${job.batch.length} · ${job.index ? "Preparing transfer" : "Waiting for batch approval"}`
+      : `${bytes(job.size)} · Waiting for the other device to accept`);
     render();
   } catch {
     failure(context, "The file could not be offered. Pair the devices again.");
   }
 }
 
+function skipQueuedBatch(job) {
+  if (!job.batch) return;
+  while (sendQueue[0]?.batch === job.batch) sendQueue.shift();
+}
+
+function browserStorage() {
+  return !!(navigator.storage?.getDirectory && window.FileSystemFileHandle?.prototype.createWritable);
+}
+
 function storageMode() {
   if (typeof window.showSaveFilePicker === "function") return "picker";
-  if (navigator.storage?.getDirectory && window.FileSystemFileHandle?.prototype.createWritable) return "browser";
+  if (browserStorage()) return "browser";
   return null;
 }
 
@@ -464,37 +509,55 @@ async function completeIncoming(context, job) {
       blob = new Blob(job.chunks, { type: "application/octet-stream" });
     }
     if (context !== session || transfer !== job) return;
+    if (incomingBatch) {
+      incomingBatch.next++;
+      incomingBatch.left -= job.size;
+      if (incomingBatch.next === incomingBatch.length) incomingBatch = null;
+    }
+    if (blob) addDownload(job, blob, sink?.remove);
     send(context.channel, "received", job.id);
     finish();
-    if (!blob) {
-      activity(job.name, `${bytes(job.size)}${averageRate(job)} · Saved to your device`, [], 1);
-      return;
-    }
-    downloadURL = URL.createObjectURL(blob);
-    clearLocalDownload = sink?.remove || null;
-    const link = document.createElement("a");
-    link.className = "button primary";
-    link.href = downloadURL;
-    link.download = job.name;
-    link.textContent = "Download file";
-    const clear = action("Clear", () => {
-      releaseDownload();
-      el("activity").hidden = true;
-      render();
-    });
-    activity(job.name, `${bytes(job.size)}${averageRate(job)} · Ready to download`, [link, clear], 1);
-    render();
+    if (incomingBatch) watchTransfer(context);
+    const status = blob ? "Ready in received files" : "Saved to your device";
+    activity(job.name, `${bytes(job.size)}${averageRate(job)} · ${status}`, [], 1);
   } catch {
     failure(context, "Could not finish saving the file. Check free storage and write permissions.");
   }
 }
 
-function releaseDownload() {
-  if (!downloadURL) return;
-  URL.revokeObjectURL(downloadURL);
-  downloadURL = null;
-  clearLocalDownload?.();
-  clearLocalDownload = null;
+function addDownload(job, blob, remove) {
+  const url = URL.createObjectURL(blob);
+  const row = document.createElement("li");
+  const info = document.createElement("div");
+  info.className = "download-info";
+  const name = document.createElement("strong");
+  name.textContent = job.name;
+  const size = document.createElement("span");
+  size.className = "drop-copy";
+  size.textContent = bytes(job.size);
+  info.append(name, size);
+  const link = document.createElement("a");
+  link.className = "button primary";
+  link.href = url;
+  link.download = job.name;
+  link.textContent = "Download file";
+  link.setAttribute("aria-label", `Download ${job.name}`);
+  const memory = remove ? 0 : job.size;
+  bufferedDownloads += memory;
+  function release() {
+    URL.revokeObjectURL(url);
+    remove?.();
+    bufferedDownloads -= memory;
+    downloads.delete(release);
+    row.remove();
+    el("downloads").hidden = !downloads.size;
+  }
+  downloads.add(release);
+  const clear = action("Clear", release);
+  clear.setAttribute("aria-label", `Clear ${job.name}`);
+  row.append(info, link, clear);
+  el("downloads-list").append(row);
+  el("downloads").hidden = false;
 }
 
 function processMessage(context, data) {
@@ -513,7 +576,7 @@ function processMessage(context, data) {
     return;
   }
   if (typeof data !== "string" || data.length > 1800) throw Error();
-  const { kind, id, name, size, point, maxChunk, stream, count } = JSON.parse(data);
+  const { kind, id, name, size, point, maxChunk, stream, count, batch, index } = JSON.parse(data);
   if (kind === "location") {
     if (point === null) context.peerLocation = null;
     else if (point && Number.isFinite(point.lat) && Number.isFinite(point.lon)
@@ -523,28 +586,61 @@ function processMessage(context, data) {
     renderLocation(context);
     return;
   }
-  if (typeof id !== "string" || !/^[0-9a-f]{24}$/.test(id)) throw Error();
+  if (typeof id !== "string" || !JOB_ID.test(id)) throw Error();
+  if (kind === "busy" && id === context.parkedOffer) {
+    context.parkedOffer = null;
+    return;
+  }
   if (kind === "file") {
     if (typeof name !== "string" || !name || name.length > 250 || !Number.isSafeInteger(size) || size < 0) throw Error();
-    if (job || downloadURL) return send(channel, "busy", id);
-    const filename = name.replace(/[/\\\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "_");
-    const target = stream === true ? storageMode() : null;
-    const diskRequired = size > MEMORY_THRESHOLD;
-    if (diskRequired && !target) {
-      activity(filename, "To receive this file, open Sideband over HTTPS in a browser that supports saving large files.");
-      return send(channel, "storage-unavailable", id);
+    if (batch && (stream !== true || typeof batch.id !== "string" || !JOB_ID.test(batch.id)
+      || !Number.isSafeInteger(batch.length) || batch.length < 2 || batch.length > BATCH_COUNT
+      || !Number.isSafeInteger(batch.total) || batch.total < size
+      || !Number.isSafeInteger(index) || index < 0 || index >= batch.length)) throw Error();
+    if (job) {
+      // If new offers cross, the guest parks its offer while the host's runs.
+      if (context.side !== "guest" || job.phase !== "offered" || job.index !== 0 || index > 0 || context.parkedOffer) {
+        return send(channel, "busy", id);
+      }
+      context.parkedOffer = job.id;
+      sendQueue.unshift({ ...job, id: newId() });
+      transfer = null;
+      clearTimeout(transferTimer);
     }
-    const incoming = { id, name: filename, size, phase: "offered-to-us", chunks: [], received: 0 };
+    if (incomingBatch && (!batch || batch.id !== incomingBatch.id)) return send(channel, "busy", id);
+    if (incomingBatch && (index !== incomingBatch.next || batch.length !== incomingBatch.length
+      || batch.total !== incomingBatch.total || size > incomingBatch.left
+      || (index === batch.length - 1 && size !== incomingBatch.left))) throw Error();
+    if (!incomingBatch && batch && index !== 0) return send(channel, "decline", id);
+    const filename = name.replace(/[/\\\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "_");
+    const total = batch?.total ?? size;
+    const diskRequired = total > MEMORY_THRESHOLD - bufferedDownloads;
+    const target = stream !== true ? null : batch ? (browserStorage() ? "browser" : null) : storageMode();
+    const incoming = { id, name: filename, size, phase: "offered-to-us", chunks: [], received: 0, batch };
+    if (incomingBatch) {
+      transfer = incoming;
+      watchTransfer(context);
+      respond(context, incoming, true, incomingBatch.target);
+      return;
+    }
+    if (diskRequired && !target) {
+      activity(filename, "This transfer needs more local storage. Try an HTTPS browser with local file storage, or free space in Received files.");
+      send(channel, "storage-unavailable", id);
+      finish();
+      return;
+    }
     transfer = incoming;
     watchTransfer(context);
     const options = [];
-    if (!diskRequired) options.push(action("Accept", () => respond(context, incoming, true), true));
+    if (!diskRequired) options.push(action(batch ? `Accept ${batch.length} files` : "Accept", () => respond(context, incoming, true), true));
     if (target && (diskRequired || target === "picker")) {
-      const label = target === "picker" ? "Choose where to save" : "Accept large file";
+      const label = batch ? `Accept ${batch.length} files` : target === "picker" ? "Choose where to save" : "Accept large file";
       options.push(action(label, () => respond(context, incoming, true, target), diskRequired));
     }
     options.push(action("Decline", () => respond(context, incoming, false)));
-    activity(filename, `${bytes(size)} · ${diskRequired && target === "browser" ? "Temporarily stored by this browser on your device" : "Incoming file"}`, options);
+    const note = diskRequired && target === "browser" ? " · Temporarily stored on this device" : "";
+    activity(batch ? `${batch.length} incoming files` : filename,
+      `${bytes(total)}${batch ? ` · First file: ${filename}` : ""}${note}`, options);
     render();
     return;
   }
@@ -559,9 +655,11 @@ function processMessage(context, data) {
     const negotiated = context.pc.sctp?.maxMessageSize || LEGACY_CHUNK;
     streamFile(context, job, Math.min(MAX_CHUNK, cap, Math.floor(negotiated)));
   } else if ((kind === "decline" || kind === "busy") && job.phase === "offered") {
+    skipQueuedBatch(job);
     finish();
-    activity(job.name, kind === "busy" ? "The other device is busy. Try again in a moment." : "The other device declined this file.");
+    activity(job.name, kind === "busy" ? "The other device is busy. Try again in a moment." : "The other device declined the transfer.");
   } else if (kind === "storage-unavailable" && job.phase === "offered") {
+    skipQueuedBatch(job);
     finish();
     activity(job.name, "The receiving browser cannot save this file. Have them open Sideband over HTTPS in a browser with large-file saving support.");
   } else if (kind === "written" && job.disk && ["sending", "awaiting-receipt"].includes(job.phase)) {
@@ -605,13 +703,17 @@ async function respond(context, job, accept, target = null) {
   try {
     send(context.channel, accept ? "accept" : "decline", job.id, accept ? { maxChunk: MAX_CHUNK, stream: !!job.sink } : {});
     if (accept) {
+      if (job.batch && !incomingBatch) {
+        incomingBatch = { ...job.batch, target, next: 0, left: job.batch.total };
+      }
       job.phase = "receiving";
       job.started = performance.now();
       watchTransfer(context);
       activity(job.name, `Receiving · 0 B / ${bytes(job.size)}`, [], 0);
     } else {
+      if (job.batch && incomingBatch?.id === job.batch.id) incomingBatch = null;
       finish();
-      activity(job.name, "File declined.");
+      activity(job.name, "Transfer declined.");
     }
   } catch {
     failure(context, "Could not respond. Pair the devices again.");
@@ -723,10 +825,13 @@ el("copy").onclick = async () => {
   }
 };
 el("browse").onclick = () => el("file").click();
-el("file").onchange = () => {
-  chooseFile(el("file").files[0]);
-  el("file").value = "";
-};
+el("browse-photos").onclick = () => el("photos").click();
+for (const input of [el("file"), el("photos")]) {
+  input.onchange = () => {
+    chooseFiles(input.files);
+    input.value = "";
+  };
+}
 const drop = el("drop");
 window.addEventListener("dragover", (event) => {
   if (event.dataTransfer.types.includes("Files")) event.preventDefault();
@@ -748,13 +853,12 @@ drop.ondrop = (event) => {
   event.preventDefault();
   delete drop.dataset.over;
   if (el("browse").disabled) return;
-  if (event.dataTransfer.files.length > 1) activity("Choose one file", "Send files one at a time.");
-  else chooseFile(event.dataTransfer.files[0]);
+  chooseFiles(event.dataTransfer.files);
 };
 window.addEventListener("pagehide", () => {
   leave(session);
   discardSink(transfer?.sink);
-  releaseDownload();
+  for (const release of downloads) release();
 });
 window.addEventListener("pageshow", (event) => { if (event.persisted) location.reload(); });
 

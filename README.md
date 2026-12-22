@@ -21,7 +21,7 @@ For a hosted deployment on Render, authorize this repository in the Render dashb
 
 1. On one device, start a link. Copy its invite or send the pairing code privately.
 2. On the other device, open the invite and tap **Connect devices**, or open **Join a link** and enter the code.
-3. Choose one file. The other device accepts it and either selects **Download file** after receiving it or chooses a local save destination before the transfer. Keep both tabs open through delivery.
+3. Select multiple files or photos (or drop them together). The other device accepts each batch once. Completed items stay under **Received files** until cleared, and new transfers don't require clearing earlier ones. Keep both tabs open through delivery.
 
 ## How the network and privacy work
 
@@ -29,7 +29,7 @@ For a hosted deployment on Render, authorize this repository in the Render dashb
 - WebRTC can pick a LAN path when available. For different networks, STUN helps browsers discover direct paths. The default STUN service is `stun.l.google.com:19302`; set `SIDEBAND_STUN` to comma-separated `stun:` URLs, or to an empty value for LAN-only testing without STUN.
 - A firewall or restrictive NAT can prevent a direct link. Sideband deliberately does not enable TURN or upload a copy as a fallback. The signaling server and STUN can see connection metadata, but they do not receive file names or file contents.
 - WebRTC encrypts the data channel in transit. Use HTTPS and a trusted Sideband host for pairing; signaling is not an independent identity verification mechanism.
-- Large files have no configured app size cap. The receiver needs a secure context and browser support for `showSaveFilePicker()` or writable browser-local storage (OPFS). Transfers above 256 MiB use a disk-backed destination rather than RAM. On OPFS, **Download file** exports a copy, and **Clear** removes the temporary browser-local file. A browser crash can leave temporary site data behind; browser settings can clear it. Available disk space, browser quotas, and filesystem limits still apply. Send one file at a time.
+- Large files have no configured app size cap. Sideband uses browser-local storage (OPFS) when a batch won't fit in the receiver's memory budget; large single files can also be saved via the browser's save picker when supported. Disk-backed transfers require a secure context, compatible browser and free storage. **Download file** exports an OPFS copy, and **Clear** removes the temporary browser-local file. A browser crash can leave temporary site data behind; browser settings can clear it. Files in a batch travel one after another over the same direct connection.
 - Transfers use buffered reads and refill the WebRTC send queue as it drains, with a cap on queued data. The displayed average measures delivery to the browser, not a download to disk. Actual speed is limited by the route, devices, and browser.
 - **Share approximate location** uses the browser's permission prompt and requires a secure context (HTTPS, or localhost for testing). The browser rounds both coordinates to the nearest half-degree before sending them over the paired WebRTC channel. The signaling server never gets the pin. Stop sharing to remove the pin from both views; the app also clears pins on disconnect. The globe uses public-domain [Natural Earth coastlines](https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-coastline/), served locally.
 
@@ -38,3 +38,5 @@ For a hosted deployment on Render, authorize this repository in the Render dashb
 With Sideband running, start `geckodriver --port 4444` in another terminal and run `python3 tests/browser_smoke.py` from this directory. The test uses local Firefox to exercise pairing, receiver consent, a multi-chunk file, a byte-for-byte comparison, and the sender’s delivery receipt. It does not test two separate networks.
 
 For a larger test, use `SIDEBAND_TEST_BYTES=33554432 python3 tests/browser_smoke.py`. Its delivery time includes local browser automation overhead and is not a Wi-Fi benchmark.
+
+Use `SIDEBAND_TEST_BATCH=1 python3 tests/browser_smoke.py` to check batch acceptance, queued files and independent downloads.

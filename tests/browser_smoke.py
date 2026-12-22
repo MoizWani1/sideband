@@ -10,6 +10,7 @@ APP = os.environ.get("SIDEBAND_TEST_URL", "http://localhost:8000").rstrip("/")
 DISCOVERY = os.environ.get("SIDEBAND_TEST_DISCOVERY") == "1"
 FILE_BYTES = int(os.environ.get("SIDEBAND_TEST_BYTES", "900000"))
 LARGE = FILE_BYTES > 256 * 1024 * 1024
+BATCH = os.environ.get("SIDEBAND_TEST_BATCH") == "1"
 
 
 def request(path, data=None):
@@ -105,11 +106,11 @@ def run():
         wait(lambda: js("return document.querySelector('#activity-state').textContent.includes('Delivered')"), "No receipt", seconds=80 if LARGE else 20)
         elapsed = time.monotonic() - started
         switch(guest)
-        assert js("return !!document.querySelector('#activity-actions a')"), "No download"
+        assert js("return !!document.querySelector('#downloads-list a')"), "No download"
         result = request(base + "/execute/async", {"args": [FILE_BYTES, LARGE], "script": """
             const [size, large, done] = arguments;
             (async () => {
-              const response = await fetch(document.querySelector('#activity-actions a').href);
+              const response = await fetch(document.querySelector('#downloads-list a').href);
               const reader = response.body.getReader();
               let offset = 0;
               for (;;) {
@@ -126,7 +127,37 @@ def run():
         """})
         assert result, "Received bytes differ"
         if LARGE:
+            js("document.querySelector('#downloads-list button').click()")
+        if BATCH and not LARGE:
+            switch(host)
+            js("""const files = new DataTransfer();
+                  files.items.add(new File(['first photo bytes'], 'first.jpg', {type:'image/jpeg'}));
+                  files.items.add(new File(['second photo bytes'], 'second.png', {type:'image/png'}));
+                  const input = document.querySelector('#photos');
+                  const queued = new DataTransfer();
+                  queued.items.add(new File(['third file bytes'], 'third.txt'));
+                  input.files = files.files;
+                  input.dispatchEvent(new Event('change'));
+                  const drop = new DragEvent('drop', {dataTransfer:queued, bubbles:true, cancelable:true});
+                  document.querySelector('#drop').dispatchEvent(drop);""")
+            switch(guest)
+            wait(lambda: js("return document.querySelector('#activity-actions button')?.textContent === 'Accept 2 files'"), "No batch offer")
             js("document.querySelector('#activity-actions button').click()")
+            wait(lambda: js("return document.querySelectorAll('#downloads-list a').length === 3"), "Batch files not available together")
+            wait(lambda: js("return document.querySelector('#activity-actions button')?.textContent === 'Accept'"), "Queued file was not offered after batch")
+            js("document.querySelector('#activity-actions button').click()")
+            wait(lambda: js("return document.querySelectorAll('#downloads-list a').length === 4"), "Queued file not received")
+            received = request(base + "/execute/async", {"args": [], "script": """
+                const done = arguments[0];
+                Promise.all([...document.querySelectorAll('#downloads-list a')].slice(1)
+                  .map(async a => [a.download, await (await fetch(a.href)).text()]))
+                  .then(done, () => done(null));
+            """})
+            assert received == [["first.jpg", "first photo bytes"], ["second.png", "second photo bytes"],
+                                ["third.txt", "third file bytes"]], received
+            js("document.querySelectorAll('#downloads-list button')[1].click()")
+            assert js("return document.querySelectorAll('#downloads-list a').length") == 3
+            print("PASS: one acceptance for multiple photos, another file queued during sending, and independent downloads.")
         switch(host)
         wait(lambda: js("return document.querySelector('#activity-state').textContent.includes('Delivered')"), "No receipt")
         print("PASS: pairing, consent, multi-chunk transfer, byte comparison, and delivery receipt.")

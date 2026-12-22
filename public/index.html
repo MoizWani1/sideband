@@ -108,11 +108,16 @@
             <svg class="file-icon" viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M5 5h19l10 10v20H5zM24 5v10h10M12 23h13m-5-5 5 5-5 5"/></svg>
             <div>
               <p class="drop-title" id="drop-title">Pair a device to send a file</p>
-              <p class="drop-copy" id="drop-copy">Once connected, drop a file here or browse your device.</p>
+              <p class="drop-copy" id="drop-copy">Once connected, select or drop files and photos here.</p>
             </div>
-            <button class="button browse" id="browse" disabled>Browse files <span aria-hidden="true">+</span></button>
-            <input type="file" id="file" hidden>
+            <div class="pick-actions">
+              <button class="button browse" id="browse" disabled>Browse files <span aria-hidden="true">+</span></button>
+              <button class="button browse" id="browse-photos" disabled>Pick photos <span aria-hidden="true">+</span></button>
+            </div>
+            <input type="file" id="file" multiple hidden>
+            <input type="file" id="photos" accept="image/*" multiple hidden>
           </div>
+          <p class="queue-note" id="queue-note" role="status" hidden></p>
           <div class="activity" id="activity" hidden>
             <div class="activity-info">
               <p class="activity-title" id="activity-name"></p>
@@ -121,6 +126,10 @@
             <progress id="progress" max="1" value="0" aria-label="Transfer progress" hidden></progress>
             <div class="activity-actions" id="activity-actions"></div>
           </div>
+          <section class="downloads" id="downloads" aria-labelledby="downloads-heading" hidden>
+            <h2 class="eyebrow" id="downloads-heading">RECEIVED FILES</h2>
+            <ul class="downloads-list" id="downloads-list"></ul>
+          </section>
         </div>
       </section>
     </main>
