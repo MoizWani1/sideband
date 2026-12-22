@@ -13,11 +13,16 @@ const CHANNEL = "sideband-file-v1";
 const CODE = /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{10}$/;
 const JOB_ID = /^[0-9a-f]{24}$/;
 const BATCH_COUNT = 50;
+const ARCHIVE_MEMORY_THRESHOLD = 64 * 1024 * 1024;
+const ARCHIVE_NAME = "sideband-files.zip";
 let mode = "share";
 let session = null;
 let generation = 0;
 let transfer = null;
-const downloads = new Set();
+const downloads = new Map();
+let archiveTask = null;
+let preparedArchive = null;
+let zipLibrary = null;
 let bufferedDownloads = 0;
 const sendQueue = [];
 let incomingBatch = null;
@@ -550,15 +555,130 @@ function addDownload(job, blob, remove) {
     bufferedDownloads -= memory;
     downloads.delete(release);
     row.remove();
-    el("downloads").hidden = !downloads.size;
+    if (!downloads.size) releaseArchive();
+    updateDownloadControls();
   }
-  downloads.add(release);
-  const clear = action("Clear", release);
+  const clear = action("Clear", () => { if (!archiveTask) release(); });
+  downloads.set(release, { name: job.name, blob, clear });
   clear.setAttribute("aria-label", `Clear ${job.name}`);
   row.append(info, link, clear);
   el("downloads-list").append(row);
-  el("downloads").hidden = false;
+  updateDownloadControls();
 }
+
+function updateDownloadControls() {
+  el("downloads").hidden = !downloads.size;
+  el("download-all").disabled = !!archiveTask;
+  el("clear-all").disabled = !!archiveTask;
+  for (const { clear } of downloads.values()) clear.disabled = !!archiveTask;
+}
+
+function archiveStatus(message = "") {
+  el("archive-status").textContent = message;
+  el("archive-status").hidden = !message;
+}
+
+function releaseArchive() {
+  if (!preparedArchive) return;
+  URL.revokeObjectURL(preparedArchive.url);
+  preparedArchive.remove?.();
+  preparedArchive = null;
+  el("archive-link").hidden = true;
+  el("archive-link").removeAttribute("href");
+}
+
+function zipEngine() {
+  if (window.zip?.ZipWriter) return Promise.resolve(window.zip);
+  zipLibrary ||= new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "/vendor/zip-core.min.js";
+    script.onload = () => window.zip?.ZipWriter ? resolve(window.zip) : reject(new Error("ZIP unavailable"));
+    script.onerror = () => {
+      script.remove();
+      reject(new Error("ZIP unavailable"));
+    };
+    document.head.append(script);
+  }).catch(error => {
+    zipLibrary = null;
+    throw error;
+  });
+  return zipLibrary;
+}
+
+function archiveEntryName(original, used) {
+  const encoder = new TextEncoder();
+  let name = original.normalize().replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, "_").replace(/[. ]+$/g, "").trim();
+  while (encoder.encode(name).length > 220) name = Array.from(name).slice(0, -1).join("");
+  if (!name) name = "download";
+  if (/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(name)) name = `_${name}`;
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const extension = dot > 0 ? name.slice(dot) : "";
+  let unique = name;
+  for (let number = 2; used.has(unique.toLowerCase()); number++) unique = `${stem} (${number})${extension}`;
+  used.add(unique.toLowerCase());
+  return unique;
+}
+
+async function downloadAll() {
+  if (!downloads.size || archiveTask) return;
+  const items = [...downloads.values()];
+  const total = items.reduce((sum, item) => sum + item.blob.size, 0);
+  const target = total > ARCHIVE_MEMORY_THRESHOLD ? storageMode() : null;
+  if (total > ARCHIVE_MEMORY_THRESHOLD && !target) {
+    archiveStatus("This ZIP needs disk-backed saving. Use a compatible browser over HTTPS or download the files individually.");
+    return;
+  }
+  releaseArchive();
+  const task = { controller: new AbortController(), sink: null };
+  archiveTask = task;
+  updateDownloadControls();
+  archiveStatus("Preparing ZIP…");
+  try {
+    // Ask for the destination before any other await, while the click is active.
+    if (target) task.sink = await openSink({ name: ARCHIVE_NAME }, target);
+    const { ZipWriter, BlobWriter, BlobReader } = await zipEngine();
+    const output = task.sink?.writer || new BlobWriter("application/zip");
+    const zip = new ZipWriter(output, { level: 0, useWebWorkers: false });
+    const names = new Set();
+    const { signal } = task.controller;
+    for (const [index, item] of items.entries()) {
+      signal.throwIfAborted();
+      archiveStatus(`Packing ${index + 1} of ${items.length} files…`);
+      await zip.add(archiveEntryName(item.name, names), new BlobReader(item.blob), { signal });
+    }
+    signal.throwIfAborted();
+    await zip.close();
+    if (target === "picker") {
+      archiveStatus(`ZIP saved with ${items.length} ${items.length === 1 ? "file" : "files"}.`);
+    } else {
+      const blob = target === "browser" ? await task.sink.handle.getFile() : await output.getData();
+      signal.throwIfAborted();
+      preparedArchive = { url: URL.createObjectURL(blob), remove: task.sink?.remove };
+      const link = el("archive-link");
+      link.href = preparedArchive.url;
+      link.download = ARCHIVE_NAME;
+      link.hidden = false;
+      archiveStatus(`ZIP ready with ${items.length} ${items.length === 1 ? "file" : "files"}. Use Save ZIP if the download doesn’t start.`);
+      link.click();
+    }
+  } catch (error) {
+    await discardSink(task.sink);
+    archiveStatus(error.name === "AbortError" ? "ZIP download cancelled."
+      : "Could not create the ZIP. Check available storage or download the files individually.");
+  } finally {
+    archiveTask = null;
+    updateDownloadControls();
+  }
+}
+
+el("download-all").onclick = downloadAll;
+el("clear-all").onclick = () => {
+  if (archiveTask || !downloads.size) return;
+  if (!window.confirm("Clear all received files from Sideband? Files already saved to your device won’t be deleted.")) return;
+  for (const release of downloads.keys()) release();
+  archiveStatus();
+};
 
 function processMessage(context, data) {
   const channel = context.channel;
@@ -858,7 +978,9 @@ drop.ondrop = (event) => {
 window.addEventListener("pagehide", () => {
   leave(session);
   discardSink(transfer?.sink);
-  for (const release of downloads) release();
+  archiveTask?.controller.abort();
+  discardSink(archiveTask?.sink);
+  for (const release of downloads.keys()) release();
 });
 window.addEventListener("pageshow", (event) => { if (event.persisted) location.reload(); });
 

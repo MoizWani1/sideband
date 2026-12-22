@@ -127,7 +127,15 @@
             <div class="activity-actions" id="activity-actions"></div>
           </div>
           <section class="downloads" id="downloads" aria-labelledby="downloads-heading" hidden>
-            <h2 class="eyebrow" id="downloads-heading">RECEIVED FILES</h2>
+            <div class="downloads-heading">
+              <h2 class="eyebrow" id="downloads-heading">RECEIVED FILES</h2>
+              <div class="pick-actions">
+                <button type="button" class="button browse" id="download-all">Download all</button>
+                <button type="button" class="button quiet" id="clear-all">Clear all</button>
+              </div>
+            </div>
+            <p class="queue-note" id="archive-status" role="status" hidden></p>
+            <a class="button browse archive-link" id="archive-link" hidden>Save ZIP</a>
             <ul class="downloads-list" id="downloads-list"></ul>
           </section>
         </div>

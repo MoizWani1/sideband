@@ -22,7 +22,8 @@ STUN = [url.strip() for url in os.environ.get(
 ).split(",") if url.strip().startswith("stun:")]
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/style.css": ("style.css", "text/css"), "/mark.svg": ("mark.svg", "image/svg+xml"),
-          "/globe.js": ("globe.js", "text/javascript"), "/coastline.json": ("coastline.json", "application/json")}
+          "/globe.js": ("globe.js", "text/javascript"), "/coastline.json": ("coastline.json", "application/json"),
+          "/vendor/zip-core.min.js": ("vendor/zip-core.min.js", "text/javascript")}
 PRIVATE_LANS = tuple(IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
 

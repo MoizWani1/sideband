@@ -22,6 +22,7 @@ For a hosted deployment on Render, authorize this repository in the Render dashb
 1. On one device, start a link. Copy its invite or send the pairing code privately.
 2. On the other device, open the invite and tap **Connect devices**, or open **Join a link** and enter the code.
 3. Select multiple files or photos (or drop them together). The other device accepts each batch once. Completed items stay under **Received files** until cleared, and new transfers don't require clearing earlier ones. Keep both tabs open through delivery.
+4. **Download all** packages all items in **Received files** into one ZIP on the receiving device. **Clear all** removes the received list and temporary archive, not any files you've already saved.
 
 ## How the network and privacy work
 
@@ -40,3 +41,6 @@ With Sideband running, start `geckodriver --port 4444` in another terminal and r
 For a larger test, use `SIDEBAND_TEST_BYTES=33554432 python3 tests/browser_smoke.py`. Its delivery time includes local browser automation overhead and is not a Wi-Fi benchmark.
 
 Use `SIDEBAND_TEST_BATCH=1 python3 tests/browser_smoke.py` to check batch acceptance, queued files and independent downloads.
+Use `SIDEBAND_TEST_BULK=1 python3 tests/browser_smoke.py` to check the ZIP and **Clear all**.
+
+The ZIP builder uses the locally served [zip.js 2.28.0](https://github.com/gildas-lormeau/zip.js) core bundle; its [license](public/vendor/zip-js.LICENSE) is included. Large ZIP files need supported disk-backed saving and space for the generated archive.
